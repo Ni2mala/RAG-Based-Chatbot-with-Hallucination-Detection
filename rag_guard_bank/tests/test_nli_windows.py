@@ -35,3 +35,61 @@ def test_verbatim_claims_supported_and_fabrications_not():
 if __name__ == "__main__":
     test_verbatim_claims_supported_and_fabrications_not()
     print("ok")
+
+
+
+def test_conflicting_retrieved_contexts():
+    """Check how NLI behaves when retrieved documents disagree."""
+
+    from rag_guard.guardrails.grounding_check import GroundingChecker
+
+    checker = GroundingChecker()
+
+    claim = "The daily transfer limit is £10,000."
+
+    supporting_context = (
+        "The daily transfer limit is £10,000. "
+        "Customers can make transfers using online banking."
+    )
+
+    contradicting_context = (
+        "The daily transfer limit is £5,000. "
+        "Customers can make transfers using online banking."
+    )
+
+    # Case 1: Supporting evidence only.
+    supporting_result = checker.check(
+        [claim],
+        [supporting_context],
+    )[0]
+
+    print("\nSUPPORTING EVIDENCE:")
+    print(supporting_result)
+
+    # Case 2: Contradictory evidence only.
+    contradicting_result = checker.check(
+        [claim],
+        [contradicting_context],
+    )[0]
+
+    print("\nCONTRADICTORY EVIDENCE:")
+    print(contradicting_result)
+
+    # Case 3: Both documents are retrieved.
+    combined_result = checker.check(
+        [claim],
+        [supporting_context, contradicting_context],
+    )[0]
+
+    print("\nCONFLICTING EVIDENCE:")
+    print(combined_result)
+
+    # The model should recognise the direct supporting statement.
+    assert supporting_result["supported"] is True
+
+    # The model should reject the directly contradictory statement.
+    assert contradicting_result["supported"] is False
+
+    # The current aggregation chooses the strongest supporting window.
+    # Therefore, it is expected to accept the claim in this mixed case.
+    assert combined_result["supported"] is True

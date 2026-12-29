@@ -56,3 +56,61 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+
+class ConflictingRetriever:
+    """Returns two banking documents with conflicting transfer limits."""
+
+    def retrieve(self, question, top_k=None):
+        return [
+            RetrievedChunk(
+                text="The daily transfer limit is £10,000.",
+                intent="transfer_limit",
+                category="transfer",
+                score=0.90,
+            ),
+            RetrievedChunk(
+                text="The daily transfer limit is £5,000.",
+                intent="transfer_limit",
+                category="transfer",
+                score=0.88,
+            ),
+        ]
+
+
+class ConflictingAnswerGenerator:
+    """Produces an answer using one of the conflicting values."""
+
+    def generate(self, question, context_chunks):
+        return "The daily transfer limit is £10,000."
+
+
+def test_chat_service_refuses_answer_with_conflicting_figures():
+    retriever = ConflictingRetriever()
+    generator = ConflictingAnswerGenerator()
+    detector = HallucinationDetector("nli")
+
+    service = ChatService(
+        retriever=retriever,
+        generator=generator,
+        detector=detector,
+    )
+
+    response = service.answer(
+        ChatRequest(
+            question="What is the daily transfer limit?"
+        )
+    )
+
+    # ChatService should refuse the answer because the documents conflict.
+    assert response.refused is True
+
+    # The final verification status should indicate an unsupported answer.
+    assert response.verification.status == "unsupported"
+
+    # The numerical conflict should be included in the verification details.
+    assert any(
+        "Conflicting numerical values detected" in claim
+        for claim in response.verification.unsupported_claims
+    )

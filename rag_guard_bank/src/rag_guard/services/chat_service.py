@@ -41,6 +41,7 @@ class ChatService:
         self._generator = generator
         self._detector = detector or HallucinationDetector()
 
+    
     def answer(self, request: ChatRequest) -> ChatResponse:
         if looks_like_injection(request.question):
             return ChatResponse(
@@ -50,13 +51,18 @@ class ChatService:
                 refused=True,
             )
 
+        # Step 1: Retrieve the initial context.
         chunks = self._retriever.retrieve(request.question)
+
+        # Step 2: Calculate the highest retrieval relevance.
         max_relevance = max((c.score for c in chunks), default=0.0)
+
         sources = [
             Source(intent=c.intent, category=c.category, score=round(c.score, 3))
             for c in chunks
         ]
 
+        # Step 3: Reject questions with insufficient retrieval relevance.
         if max_relevance < settings.RELEVANCE_MIN_SCORE:
             return ChatResponse(
                 answer=refusal_message(),
@@ -68,17 +74,34 @@ class ChatService:
                 refused=True,
             )
 
-        answer = self._generator.generate(request.question, [c.text for c in chunks])
-
+        # Step 4: Generate an answer using the retrieved context.
+        answer = self._generator.generate(
+            request.question,
+            [c.text for c in chunks],
+        )
+        print("GENERATED ANSWER:", repr(answer))
+        print("SELF REFUSAL:", is_self_refusal(answer))
+        print("MAX RELEVANCE:", max_relevance)
+        # Step 5: Retry once if the generator refuses despite strong retrieval.
         if is_self_refusal(answer) and max_relevance >= settings.RETRY_MIN_RELEVANCE:
-            # The small model sometimes refuses on-topic questions; give it a wider context once.
-            chunks = self._retriever.retrieve(request.question, top_k=settings.RETRY_TOP_K)
+            chunks = self._retriever.retrieve(
+                request.question,
+                top_k=settings.RETRY_TOP_K,
+            )
+
+            max_relevance = max((c.score for c in chunks), default=0.0)
+
             sources = [
                 Source(intent=c.intent, category=c.category, score=round(c.score, 3))
                 for c in chunks
             ]
-            answer = self._generator.generate(request.question, [c.text for c in chunks])
 
+            answer = self._generator.generate(
+                request.question,
+                [c.text for c in chunks],
+            )
+
+        # Step 6: Return a refusal if the generator still refuses.
         if is_self_refusal(answer):
             return ChatResponse(
                 answer=refusal_message(),
@@ -90,20 +113,31 @@ class ChatService:
                 refused=True,
             )
 
-        detection = self._detector.detect(answer, [c.text for c in chunks])
+        # Step 7: Check the generated answer for unsupported claims.
+        detection = self._detector.detect(
+            answer,
+            [c.text for c in chunks],
+        )
 
-        refused, status, removed = detection.status == "unsupported", detection.status, []
+        refused, status, removed = (
+            detection.status == "unsupported",
+            detection.status,
+            [],
+        )
+
+        # Step 8: Remove unsupported invented claims where possible.
         if not refused and detection.invented_claims:
-            # Cut invented sentences instead of refusing the whole answer: fewer false refusals,
-            # and the delivered text contains nothing the documents do not support.
             cleaned = remove_claims(answer, detection.invented_claims)
+
             if extract_claims(cleaned):
                 answer, removed = cleaned, detection.invented_claims
-                if status == "grounded":
-                    status = "partially_supported"  # the answer was altered
-            else:
-                refused, status = True, "unsupported"  # nothing verifiable is left
 
+                if status == "grounded":
+                    status = "partially_supported"
+            else:
+                refused, status = True, "unsupported"
+
+        # Step 9: Return the final response and verification information.
         return ChatResponse(
             answer=(
                 refusal_message(detection.unsupported_claims)
@@ -129,4 +163,4 @@ class ChatService:
                 detector=detection.detector,
             ),
             refused=refused,
-        )
+    )
